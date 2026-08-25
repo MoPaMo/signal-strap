@@ -78,9 +78,13 @@ protocol:
 ### Messaging
 
 - **Receive:** `MessageReceiver` consumes envelopes off the authenticated
-  websocket and runs the appropriate `libsignal` cipher (`signalDecrypt` /
-  `signalDecryptPreKey`) based on envelope type, then decodes the `Content` →
-  `DataMessage`, downloading and decrypting any attachment.
+  websocket and runs the appropriate `libsignal` cipher based on envelope type,
+  then decodes the `Content` → `DataMessage`, downloading and decrypting any
+  attachment. This includes **sealed sender** (unidentified sender) — Signal's
+  default inbound path — where the outer layer is decrypted to a
+  `UnidentifiedSenderMessageContent`, the sender certificate is validated against
+  Signal's production trust root, and the recovered sender identity is used to
+  run the inner `signalDecrypt` / `signalDecryptPreKey` / `groupDecrypt`.
 - **Send:** `MessageSender` fetches the recipient's prekey bundle, establishes
   `libsignal` sessions per device, encrypts the serialized `Content`, and posts
   the ciphertext bundle to `PUT /v1/messages/{aci}`.
@@ -105,12 +109,13 @@ resolves automatically on first build.
 ## Scope & status
 
 This is a focused first version. It covers 1:1 conversations, text, voice
-messages, image viewing, and customizable quick replies. Deliberately **out of
-scope** for now: group messaging, sealed-sender inbound decryption, disappearing
-messages, reactions, link previews, and contact/profile sync. The code is
-structured so these can be layered on: envelope handling, the attachment
-pipeline, and the protocol stores already generalize beyond what the UI surfaces
-today.
+messages, image viewing, customizable quick replies, and **inbound sealed-sender
+decryption**. Deliberately **out of scope** for now: group messaging (sealed
+sender group/sender-key messages decrypt, but the `groupV2` context is not
+modeled, so they surface as a 1:1 from the sender), disappearing messages,
+reactions, link previews, and contact/profile sync. The code is structured so
+these can be layered on: envelope handling, the attachment pipeline, and the
+protocol stores already generalize beyond what the UI surfaces today.
 
 A few protocol calls (device registration payloads, CDN upload form, prekey
 bundle JSON) target the `libsignal` 0.60.x API and Signal's current service

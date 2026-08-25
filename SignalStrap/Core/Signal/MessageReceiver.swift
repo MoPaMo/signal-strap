@@ -3,7 +3,10 @@ import LibSignalClient
 
 /// Maintains the authenticated websocket and turns inbound envelopes into stored
 /// `Message`s. Decryption uses libsignal's session ciphers, dispatched on the
-/// envelope type. Attachments are downloaded and cached as they arrive.
+/// envelope type — including sealed sender (unidentified sender), Signal's
+/// default inbound path, where the sender identity is recovered from the
+/// decrypted sender certificate rather than the envelope. Attachments are
+/// downloaded and cached as they arrive.
 ///
 /// Delivers finished messages to a handler on the main actor so the UI updates.
 actor MessageReceiver {
@@ -51,11 +54,11 @@ actor MessageReceiver {
     private func handleEnvelopeBody(_ body: Data) async {
         guard let envelope = try? SignalEnvelope.decode(body) else { return }
         do {
-            let plaintext = try await decrypt(envelope)
-            guard let plaintext else { return }  // receipts and control messages
-            let content = try SignalContent.decode(plaintext)
+            guard let decrypted = try decrypt(envelope) else { return }  // receipts / control
+            let content = try SignalContent.decode(decrypted.plaintext)
             guard let dataMessage = content.dataMessage else { return }
-            await materialize(dataMessage, from: envelope)
+            await materialize(dataMessage, senderServiceId: decrypted.senderServiceId,
+                              timestampMs: envelope.timestamp)
         } catch {
             // A decryption failure for one message shouldn't tear down the socket;
             // a production client would request a session reset here.
@@ -63,43 +66,111 @@ actor MessageReceiver {
         }
     }
 
+    /// The plaintext `Content` bytes plus the resolved sender. For sealed-sender
+    /// envelopes the sender is not in the envelope — it comes from the decrypted
+    /// sender certificate — so decryption must surface it here.
+    private struct Decrypted {
+        let plaintext: Data
+        let senderServiceId: String
+        let senderDevice: UInt32
+    }
+
+    /// Signal's production trust root for unidentified-sender (sealed-sender)
+    /// certificates. A 33-byte Curve25519 public key, base64-encoded.
+    private static let unidentifiedSenderTrustRoot: PublicKey = {
+        let raw = Data(base64Encoded: "BXu6QIKVz5MA8gstzfOgRQGqyLqOwNKHL6INkv3IHWMF")!
+        // swiftlint:disable:next force_try
+        return try! PublicKey(raw)
+    }()
+
+    enum ReceiverError: Error { case invalidSenderCertificate }
+
     /// Runs the appropriate libsignal cipher for the envelope type. Returns the
-    /// decrypted `Content` bytes, or nil for message types we don't surface.
-    private func decrypt(_ envelope: SignalEnvelope) async throws -> Data? {
+    /// decrypted `Content` bytes + sender, or nil for message types we don't surface.
+    private func decrypt(_ envelope: SignalEnvelope) throws -> Decrypted? {
         let context = NullContext()
-        let address = try ProtocolAddress(name: envelope.sourceServiceId,
-                                          deviceId: envelope.sourceDevice)
         switch envelope.type {
         case .ciphertext:
+            let address = try ProtocolAddress(name: envelope.sourceServiceId,
+                                              deviceId: envelope.sourceDevice)
             let message = try SignalMessage(bytes: envelope.content)
             let plaintext = try signalDecrypt(
                 message: message, from: address,
                 sessionStore: store, identityStore: store, context: context)
-            return Data(plaintext)
+            return Decrypted(plaintext: Data(plaintext),
+                             senderServiceId: envelope.sourceServiceId,
+                             senderDevice: envelope.sourceDevice)
         case .prekeyBundle:
+            let address = try ProtocolAddress(name: envelope.sourceServiceId,
+                                              deviceId: envelope.sourceDevice)
             let message = try PreKeySignalMessage(bytes: envelope.content)
             let plaintext = try signalDecryptPreKey(
                 message: message, from: address,
                 sessionStore: store, identityStore: store,
                 preKeyStore: store, signedPreKeyStore: store,
                 kyberPreKeyStore: store, context: context)
-            return Data(plaintext)
-        case .receipt:
-            return nil
+            return Decrypted(plaintext: Data(plaintext),
+                             senderServiceId: envelope.sourceServiceId,
+                             senderDevice: envelope.sourceDevice)
         case .unidentifiedSender:
-            // Sealed sender: unwrap to the inner message. Requires the account's
-            // sender certificate; surfaced as unsupported until that's wired.
-            return nil
-        case .unknown:
+            return try decryptSealedSender(envelope, context: context)
+        case .receipt, .unknown:
             return nil
         }
     }
 
+    /// Sealed sender: decrypt the outer layer to a `UnidentifiedSenderMessageContent`,
+    /// validate the sender certificate, then decrypt the inner message with the
+    /// cipher matching its type. The sender identity comes from the certificate,
+    /// since the envelope deliberately omits it.
+    private func decryptSealedSender(_ envelope: SignalEnvelope,
+                                     context: StoreContext) throws -> Decrypted? {
+        let usmc = try UnidentifiedSenderMessageContent(
+            message: envelope.content, identityStore: store, context: context)
+
+        let certificate = usmc.senderCertificate
+        let validationTime = envelope.timestamp == 0
+            ? UInt64(Date().timeIntervalSince1970 * 1000)
+            : envelope.timestamp
+        guard try certificate.validate(trustRoot: Self.unidentifiedSenderTrustRoot,
+                                       time: validationTime) else {
+            throw ReceiverError.invalidSenderCertificate
+        }
+
+        let senderServiceId = certificate.senderUuid
+        let senderDevice = certificate.deviceId
+        let sender = try ProtocolAddress(name: senderServiceId, deviceId: senderDevice)
+
+        let plaintext: [UInt8]
+        switch usmc.messageType {
+        case .whisper:
+            let message = try SignalMessage(bytes: usmc.contents)
+            plaintext = try signalDecrypt(
+                message: message, from: sender,
+                sessionStore: store, identityStore: store, context: context)
+        case .preKey:
+            let message = try PreKeySignalMessage(bytes: usmc.contents)
+            plaintext = try signalDecryptPreKey(
+                message: message, from: sender,
+                sessionStore: store, identityStore: store,
+                preKeyStore: store, signedPreKeyStore: store,
+                kyberPreKeyStore: store, context: context)
+        case .senderKey:
+            // Group message delivered via a sender key.
+            plaintext = try groupDecrypt(usmc.contents, from: sender, store: store, context: context)
+        default:
+            // Plaintext content (e.g. decryption-error receipts) — nothing to show.
+            return nil
+        }
+        return Decrypted(plaintext: Data(plaintext),
+                         senderServiceId: senderServiceId, senderDevice: senderDevice)
+    }
+
     /// Converts a decoded `DataMessage` into a stored `Message`, downloading any
     /// attachment first.
-    private func materialize(_ dataMessage: SignalDataMessage, from envelope: SignalEnvelope) async {
-        let sender = envelope.sourceServiceId
-        let timestamp = Date(timeIntervalSince1970: TimeInterval(envelope.timestamp) / 1000)
+    private func materialize(_ dataMessage: SignalDataMessage, senderServiceId sender: String,
+                             timestampMs: UInt64) async {
+        let timestamp = Date(timeIntervalSince1970: TimeInterval(timestampMs) / 1000)
 
         if let attachment = dataMessage.attachments.first {
             let kind: Message.Kind = attachment.isVoiceMessage ? .voice
