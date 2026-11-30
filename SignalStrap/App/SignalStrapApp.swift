@@ -2,7 +2,9 @@ import SwiftUI
 
 @main
 struct SignalStrapApp: App {
-    @StateObject private var appState = AppState()
+    @WKApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var appState = AppState.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -11,6 +13,13 @@ struct SignalStrapApp: App {
                 .environmentObject(appState.conversations)
                 .environmentObject(appState.quickReplies)
                 .task { appState.bootstrap() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:     appState.enterForeground()
+            case .background: appState.enterBackground()
+            default:          break
+            }
         }
     }
 }

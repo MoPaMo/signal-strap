@@ -16,6 +16,7 @@ struct ConversationListView: View {
                 }
             }
             .navigationTitle("Signal")
+            .safeAreaInset(edge: .top) { connectionBanner }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
@@ -26,6 +27,34 @@ struct ConversationListView: View {
                 }
             }
         }
+    }
+
+    /// A thin status strip reflecting the desktop-style fetch connection. Hidden
+    /// once the device is caught up to keep the small screen uncluttered.
+    @ViewBuilder
+    private var connectionBanner: some View {
+        switch appState.connectionState {
+        case .caughtUp:
+            EmptyView()
+        case .connecting:
+            banner(text: "Connecting…", systemImage: "arrow.triangle.2.circlepath", tint: .secondary)
+        case .connected:
+            banner(text: "Syncing…", systemImage: "arrow.down.circle", tint: .blue)
+        case .offline:
+            banner(text: "Offline", systemImage: "wifi.slash", tint: .orange)
+        }
+    }
+
+    private func banner(text: String, systemImage: String, tint: Color) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: systemImage)
+            Text(text)
+        }
+        .font(.caption2)
+        .foregroundStyle(tint)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 2)
+        .background(.ultraThinMaterial)
     }
 
     private var list: some View {

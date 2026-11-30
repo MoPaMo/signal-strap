@@ -7,6 +7,10 @@ import SwiftUI
 @MainActor
 final class AppState: ObservableObject {
 
+    /// Shared instance so the SwiftUI scene and the `WKApplicationDelegate`
+    /// (which drives background refresh) operate on the same state.
+    static let shared = AppState()
+
     enum Phase: Equatable {
         case loading
         case unlinked
@@ -17,6 +21,8 @@ final class AppState: ObservableObject {
 
     @Published private(set) var phase: Phase = .loading
     @Published private(set) var account: Account?
+    /// Live receive-connection state, surfaced in the UI (connecting / caught up …).
+    @Published private(set) var connectionState: MessageReceiver.ConnectionState = .offline
 
     let conversations = ConversationStore()
     let quickReplies = QuickRepliesStore()
@@ -81,10 +87,43 @@ final class AppState: ObservableObject {
         sender = MessageSender(rest: rest, store: store, account: account)
         let store = self.store
         let attachments = self.attachments
-        receiver = MessageReceiver(store: store, account: account, attachments: attachments) { [weak self] message, senderAci in
-            await self?.receive(message, from: senderAci)
-        }
+        receiver = MessageReceiver(
+            store: store, account: account, attachments: attachments,
+            onMessage: { [weak self] message, senderAci in
+                await self?.receive(message, from: senderAci)
+            },
+            onState: { [weak self] state in
+                await MainActor.run { self?.connectionState = state }
+            })
         receiver?.start()
+    }
+
+    // MARK: Foreground / background (desktop-style fetch)
+
+    /// Called when the app returns to the foreground: reconnect the live socket so
+    /// new messages stream in while the watch is in use.
+    func enterForeground() {
+        guard phase == .ready else { return }
+        receiver?.start()
+    }
+
+    /// Called when the app is backgrounded: drop the live socket (watchOS will
+    /// suspend us anyway) and let background refresh take over draining.
+    func enterBackground() {
+        receiver?.stop()
+        BackgroundRefreshScheduler.scheduleNext()
+    }
+
+    /// One-shot catch-up invoked from a watchOS background-refresh task: open a
+    /// temporary socket, drain the queue to the empty marker (bounded), stop.
+    func performBackgroundFetch() async {
+        guard phase == .ready, let account else { return }
+        let fetcher = MessageReceiver(
+            store: store, account: account, attachments: attachments,
+            onMessage: { [weak self] message, senderAci in
+                await self?.receive(message, from: senderAci)
+            })
+        await fetcher.fetchAndDrain(maxSeconds: 20)
     }
 
     private func receive(_ message: Message, from senderAci: String) async {

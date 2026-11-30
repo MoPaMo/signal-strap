@@ -2,51 +2,143 @@ import Foundation
 import LibSignalClient
 
 /// Maintains the authenticated websocket and turns inbound envelopes into stored
-/// `Message`s. Decryption uses libsignal's session ciphers, dispatched on the
-/// envelope type — including sealed sender (unidentified sender), Signal's
-/// default inbound path, where the sender identity is recovered from the
-/// decrypted sender certificate rather than the envelope. Attachments are
-/// downloaded and cached as they arrive.
+/// `Message`s, using the same fetch model as Signal Desktop: there is no push.
+/// While connected, the server streams whatever has been queued for this device
+/// as `PUT /api/v1/message` requests and then sends a `PUT /api/v1/queue/empty`
+/// marker once the backlog is drained; the client acknowledges each so the server
+/// advances the queue, and sends periodic keepalives to hold the socket open.
+///
+/// Two drive modes share that machinery:
+///  - `start()` — foreground: connect and stay connected (with keepalive), so new
+///    messages arrive live for as long as the app is in use.
+///  - `fetchAndDrain(maxSeconds:)` — a one-shot used by watchOS background refresh:
+///    connect, drain until the queue-empty marker (or a deadline), then disconnect.
+///
+/// Decryption uses libsignal's session ciphers, dispatched on the envelope type —
+/// including sealed sender (unidentified sender), Signal's default inbound path,
+/// where the sender identity is recovered from the decrypted sender certificate
+/// rather than the envelope. Attachments are downloaded and cached as they arrive.
 ///
 /// Delivers finished messages to a handler on the main actor so the UI updates.
 actor MessageReceiver {
+    enum ConnectionState: String, Sendable {
+        case offline        // no socket
+        case connecting     // socket opening
+        case connected      // socket up, backlog still draining
+        case caughtUp       // queue-empty marker received
+    }
+
     private let store: SignalProtocolStore
     private let account: Account
     private let attachments: AttachmentService
-    private let socket = SignalWebSocket()
+    private var socket: SignalWebSocket?
     private var pumpTask: Task<Void, Never>?
+    private var keepAliveTask: Task<Void, Never>?
+
+    /// Keepalive cadence. Signal's socket idles out after ~60s, so we ping inside that.
+    private static let keepAliveInterval: TimeInterval = 30
 
     /// Called with each decoded incoming message and the sender's service id.
     private let onMessage: @Sendable (Message, _ senderAci: String) async -> Void
+    /// Called whenever the connection state changes, so the UI can reflect it.
+    private let onState: @Sendable (ConnectionState) async -> Void
+
+    /// Resumed when the queue-empty marker arrives, so a one-shot drain can finish.
+    private var queueEmptyContinuation: CheckedContinuation<Void, Never>?
 
     init(store: SignalProtocolStore, account: Account, attachments: AttachmentService,
-         onMessage: @escaping @Sendable (Message, String) async -> Void) {
+         onMessage: @escaping @Sendable (Message, String) async -> Void,
+         onState: @escaping @Sendable (ConnectionState) async -> Void = { _ in }) {
         self.store = store
         self.account = account
         self.attachments = attachments
         self.onMessage = onMessage
+        self.onState = onState
     }
 
+    // MARK: Foreground (stay-connected) mode
+
     func start() {
-        let url = ServiceConfig.serviceWebSocketURL.appendingPathComponent("v1/websocket/")
-        Task {
-            await socket.connect(url: url, credentials: account.credentials)
-            pumpTask = Task { await pump() }
-        }
+        guard socket == nil else { return }  // already connected
+        connect(keepAlive: true)
     }
 
     func stop() {
-        pumpTask?.cancel()
-        Task { await socket.disconnect() }
+        teardown()
     }
 
-    private func pump() async {
+    // MARK: Background refresh (one-shot drain) mode
+
+    /// Connects, drains the queue until the server's queue-empty marker arrives or
+    /// `maxSeconds` elapses, then disconnects. Used from a watchOS background-refresh
+    /// task so the watch catches up on messages without being open.
+    func fetchAndDrain(maxSeconds: TimeInterval) async {
+        connect(keepAlive: false)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queueEmptyContinuation = continuation
+            // Safety deadline so a stalled socket can't hang the background task.
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(maxSeconds * 1_000_000_000))
+                await self?.finishDrain()
+            }
+        }
+        teardown()
+    }
+
+    private func finishDrain() {
+        queueEmptyContinuation?.resume()
+        queueEmptyContinuation = nil
+    }
+
+    // MARK: Connection
+
+    private func connect(keepAlive: Bool) {
+        let socket = SignalWebSocket()
+        self.socket = socket
+        let url = ServiceConfig.serviceWebSocketURL.appendingPathComponent("v1/websocket/")
+        Task {
+            await notify(.connecting)
+            await socket.connect(url: url, credentials: account.credentials)
+            await notify(.connected)
+            pumpTask = Task { await pump(socket) }
+            if keepAlive { keepAliveTask = Task { await runKeepAlive(socket) } }
+        }
+    }
+
+    private func teardown() {
+        pumpTask?.cancel(); pumpTask = nil
+        keepAliveTask?.cancel(); keepAliveTask = nil
+        let socket = self.socket
+        self.socket = nil
+        finishDrain()
+        Task {
+            await socket?.disconnect()
+            await notify(.offline)
+        }
+    }
+
+    private func notify(_ state: ConnectionState) async {
+        await onState(state)
+    }
+
+    private func runKeepAlive(_ socket: SignalWebSocket) async {
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: UInt64(Self.keepAliveInterval * 1_000_000_000))
+            if Task.isCancelled { return }
+            _ = try? await socket.send(verb: "GET", path: "/v1/keepalive")
+        }
+    }
+
+    private func pump(_ socket: SignalWebSocket) async {
         for await request in await socket.inboundRequests {
-            // The server pushes incoming messages as PUT /api/v1/message.
             if request.verb == "PUT", request.path.hasPrefix("/api/v1/message") {
                 await handleEnvelopeBody(request.body)
+            } else if request.path.hasPrefix("/api/v1/queue/empty") {
+                // Backlog drained: the device is now caught up.
+                await notify(.caughtUp)
+                finishDrain()
             }
-            // Always acknowledge so the server advances the queue.
+            // Always acknowledge so the server advances / clears the queue.
             await socket.acknowledge(requestId: request.id)
         }
     }
