@@ -1,0 +1,43 @@
+name: SignalStrap
+options:
+  bundleIdPrefix: de.mopamo
+  deploymentTarget:
+    watchOS: "11.0"
+  createIntermediateGroups: true
+
+packages:
+  LibSignalClient:
+    url: https://github.com/signalapp/libsignal
+    from: "0.60.0"
+
+targets:
+  SignalStrap:
+    type: application
+    platform: watchOS
+    sources:
+      - path: SignalStrap
+    dependencies:
+      - package: LibSignalClient
+        product: LibSignalClient
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: de.mopamo.signalstrap
+        SWIFT_VERSION: "5.10"
+        SWIFT_STRICT_CONCURRENCY: minimal
+        ENABLE_PREVIEWS: YES
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "4"
+    info:
+      path: SignalStrap/Info.plist
+      properties:
+        CFBundleDisplayName: SignalStrap
+        WKApplication: true
+        WKWatchOnly: true
+        WKRunsIndependentlyOfCompanionApp: true
+        NSMicrophoneUsageDescription: >-
+          SignalStrap uses the microphone to record voice messages.
+        UIBackgroundModes:
+          - audio
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
