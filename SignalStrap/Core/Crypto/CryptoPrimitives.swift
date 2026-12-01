@@ -74,8 +74,8 @@ enum CryptoPrimitives {
                             CCOptions(kCCOptionPKCS7Padding),
                             keyPtr.baseAddress, key.count,
                             ivPtr.baseAddress,
-                            inputPtr.baseAddress, input.count,
-                            outputPtr.baseAddress, output.count,
+                            inputPtr.baseAddress, inputPtr.count,
+                            outputPtr.baseAddress, outputPtr.count,
                             &outputLength)
                     }
                 }
