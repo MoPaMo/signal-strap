@@ -11,5 +11,10 @@ build/
 .swiftpm/
 Package.resolved
 
+# Vendored / built in CI (libsignal source + cross-compiled watchOS FFI)
+third_party/
+*.a
+*.xcframework
+
 # macOS
 .DS_Store

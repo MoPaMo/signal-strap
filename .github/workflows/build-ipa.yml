@@ -1,9 +1,16 @@
 name: Build IPA
 
 # Builds the watchOS app and packages an (unsigned) .ipa as a CI artifact.
-# Signing is disabled so the build runs without certificates or provisioning
-# profiles — the artifact proves the project compiles, links, and archives.
-# Installing on a real device would require re-signing with your own profile.
+#
+# libsignal does not ship a watchOS build of its Rust core (`signal_ffi`), and
+# its SwiftPM manifest doesn't list watchOS as a supported platform. So this
+# workflow vendors libsignal at a pinned tag, patches its manifest to allow
+# watchOS, cross-compiles `libsignal_ffi.a` for the watchOS device architectures
+# from source (nightly Rust + -Zbuild-std, since these are tier-3 targets), and
+# links the resulting static library into the app.
+#
+# Signing is disabled so the build runs without certificates; the artifact proves
+# the project compiles, links, and archives. Installing on a device needs re-signing.
 
 on:
   push:
@@ -14,6 +21,10 @@ on:
 concurrency:
   group: build-ipa-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  LIBSIGNAL_TAG: v0.108.7
+  WATCHOS_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
   build:
@@ -31,6 +42,55 @@ jobs:
 
       - name: Install XcodeGen
         run: brew install xcodegen
+
+      - name: Clone libsignal (with submodules)
+        run: |
+          git clone --depth 1 --branch "$LIBSIGNAL_TAG" --recurse-submodules \
+            --shallow-submodules https://github.com/signalapp/libsignal third_party/libsignal
+
+      - name: Patch libsignal manifest for watchOS
+        run: |
+          python3 - <<'PY'
+          import re, pathlib
+          p = pathlib.Path("third_party/libsignal/Package.swift")
+          src = p.read_text()
+          if ".watchOS(" not in src:
+              # Insert a watchOS platform next to the existing .iOS entry.
+              src2 = re.sub(r"(\.iOS\(\.v15\),)", r"\1 .watchOS(.v11),", src, count=1)
+              assert src2 != src, "could not find .iOS(.v15) in platforms array"
+              p.write_text(src2)
+              print("patched platforms with .watchOS(.v11)")
+          else:
+              print("watchOS already present")
+          PY
+          grep -n "platforms:" -A2 third_party/libsignal/Package.swift
+
+      - name: Build libsignal_ffi for watchOS (from source)
+        run: |
+          set -euxo pipefail
+          cd third_party/libsignal
+          CHANNEL="$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"(.*)".*/\1/p' rust-toolchain.toml | head -n1)"
+          echo "libsignal pins Rust toolchain: ${CHANNEL:-<none>}"
+          if [ -z "$CHANNEL" ]; then CHANNEL="nightly"; fi
+          rustup toolchain install "$CHANNEL"
+          rustup component add rust-src --toolchain "$CHANNEL"
+
+          export SDKROOT="$(xcrun --sdk watchos --show-sdk-path)"
+          export WATCHOS_DEPLOYMENT_TARGET
+          TARGETS="aarch64-apple-watchos arm64_32-apple-watchos"
+          for T in $TARGETS; do
+            echo "::group::cargo build $T"
+            cargo "+$CHANNEL" build -Z build-std=std,panic_abort \
+              -p libsignal-ffi --release --target "$T"
+            echo "::endgroup::"
+          done
+
+          mkdir -p "$GITHUB_WORKSPACE/third_party"
+          lipo -create \
+            target/aarch64-apple-watchos/release/libsignal_ffi.a \
+            target/arm64_32-apple-watchos/release/libsignal_ffi.a \
+            -output "$GITHUB_WORKSPACE/third_party/libsignal_ffi.a"
+          lipo -info "$GITHUB_WORKSPACE/third_party/libsignal_ffi.a"
 
       - name: Generate Xcode project
         run: xcodegen generate

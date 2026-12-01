@@ -6,9 +6,11 @@ options:
   createIntermediateGroups: true
 
 packages:
+  # Vendored locally so its manifest can be patched to allow watchOS (upstream
+  # lists only macOS/iOS). CI clones it to third_party/libsignal at a pinned tag
+  # and cross-compiles libsignal_ffi.a for watchOS; see .github/workflows.
   LibSignalClient:
-    url: https://github.com/signalapp/libsignal
-    exactVersion: "0.108.7"
+    path: third_party/libsignal
   QRCodeGenerator:
     url: https://github.com/fwcd/swift-qrcode-generator
     from: "2.0.2"
@@ -33,6 +35,16 @@ targets:
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "4"
+        # The cross-compiled libsignal Rust core, linked from third_party/.
+        # LibSignalClient provides the Swift API + SignalFfi headers; these
+        # supply the actual symbols (upstream links them via the app, not the
+        # package). CI produces third_party/libsignal_ffi.a before building.
+        LIBRARY_SEARCH_PATHS:
+          - $(inherited)
+          - $(PROJECT_DIR)/third_party
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -lsignal_ffi
     info:
       path: SignalStrap/Info.plist
       properties:
