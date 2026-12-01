@@ -69,9 +69,21 @@ jobs:
         run: |
           set -euxo pipefail
           cd third_party/libsignal
-          CHANNEL="$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"(.*)".*/\1/p' rust-toolchain.toml | head -n1)"
-          echo "libsignal pins Rust toolchain: ${CHANNEL:-<none>}"
+          ls -a | grep -i 'rust-toolchain' || echo "no rust-toolchain file at root"
+
+          # Determine the pinned Rust channel. libsignal may use rust-toolchain.toml
+          # (TOML with channel = "...") or a plain rust-toolchain file (channel
+          # string), or neither.
+          CHANNEL=""
+          if [ -f rust-toolchain.toml ]; then
+            CHANNEL="$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml | head -n1)"
+          elif [ -f rust-toolchain ]; then
+            CHANNEL="$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain | head -n1)"
+            if [ -z "$CHANNEL" ]; then CHANNEL="$(tr -d '[:space:]' < rust-toolchain)"; fi
+          fi
           if [ -z "$CHANNEL" ]; then CHANNEL="nightly"; fi
+          echo "Using Rust channel: $CHANNEL"
+
           rustup toolchain install "$CHANNEL"
           rustup component add rust-src --toolchain "$CHANNEL"
 
