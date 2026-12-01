@@ -70,7 +70,7 @@ final class AppState: ObservableObject {
     }
 
     func unlink() {
-        receiver?.stop()
+        if let receiver { Task { await receiver.stop() } }
         receiver = nil
         sender = nil
         store.reset()
@@ -95,7 +95,7 @@ final class AppState: ObservableObject {
             onState: { [weak self] state in
                 await MainActor.run { self?.connectionState = state }
             })
-        receiver?.start()
+        if let receiver { Task { await receiver.start() } }
     }
 
     // MARK: Foreground / background (desktop-style fetch)
@@ -103,14 +103,14 @@ final class AppState: ObservableObject {
     /// Called when the app returns to the foreground: reconnect the live socket so
     /// new messages stream in while the watch is in use.
     func enterForeground() {
-        guard phase == .ready else { return }
-        receiver?.start()
+        guard phase == .ready, let receiver else { return }
+        Task { await receiver.start() }
     }
 
     /// Called when the app is backgrounded: drop the live socket (watchOS will
     /// suspend us anyway) and let background refresh take over draining.
     func enterBackground() {
-        receiver?.stop()
+        if let receiver { Task { await receiver.stop() } }
         BackgroundRefreshScheduler.scheduleNext()
     }
 

@@ -53,11 +53,12 @@ actor MessageSender {
         let context = NullContext()
         let deviceIds = try await ensureSessions(recipientAci: recipientAci)
 
+        let localAddress = try ProtocolAddress(name: account.aci, deviceId: account.deviceId)
         var out: [OutgoingMessage] = []
         for deviceId in deviceIds {
             let address = try ProtocolAddress(name: recipientAci, deviceId: deviceId)
             let ciphertext = try signalEncrypt(
-                message: plaintext, for: address,
+                message: plaintext, for: address, localAddress: localAddress,
                 sessionStore: store, identityStore: store, context: context)
 
             let (type, body) = Self.wireType(for: ciphertext)
@@ -80,6 +81,7 @@ actor MessageSender {
             credentials: account.credentials)
         let keyResponse = try JSONDecoder().decode(PreKeyResponse.self, from: response.body)
 
+        let localAddress = try ProtocolAddress(name: account.aci, deviceId: account.deviceId)
         var deviceIds: [UInt32] = []
         for device in keyResponse.devices {
             deviceIds.append(device.deviceId)
@@ -88,7 +90,7 @@ actor MessageSender {
                 let bundle = try device.toBundle(identityKey: keyResponse.identityKey,
                                                  registrationId: device.registrationId)
                 try processPreKeyBundle(
-                    bundle, for: address,
+                    bundle, for: address, ourAddress: localAddress,
                     sessionStore: store, identityStore: store, context: context)
             }
         }
@@ -151,27 +153,41 @@ private struct PreKeyResponse: Decodable {
             let signedPub = try PublicKey(Data(base64Encoded: signedPreKey.publicKey) ?? Data())
             let signedSig = Data(base64Encoded: signedPreKey.signature) ?? Data()
 
-            let preKeyId = preKey?.keyId
-            let preKeyPub = try preKey.map { try PublicKey(Data(base64Encoded: $0.publicKey) ?? Data()) }
-
             guard let pq = pqPreKey else {
                 throw MessageSender.SendError.noSession
             }
             let kyberPub = try KEMPublicKey(Data(base64Encoded: pq.publicKey) ?? Data())
             let kyberSig = Data(base64Encoded: pq.signature) ?? Data()
 
-            return try PreKeyBundle(
-                registrationId: registrationId,
-                deviceId: deviceId,
-                prekeyId: preKeyId,
-                prekey: preKeyPub,
-                signedPrekeyId: signedPreKey.keyId,
-                signedPrekey: signedPub,
-                signedPrekeySignature: signedSig,
-                identity: identity,
-                kyberPrekeyId: pq.keyId,
-                kyberPrekey: kyberPub,
-                kyberPrekeySignature: kyberSig)
+            // PreKeyBundle has two initializers: one that includes a one-time
+            // prekey and one that omits it. The server may return no one-time
+            // prekey (they get exhausted), so branch accordingly.
+            if let preKey {
+                let preKeyPub = try PublicKey(Data(base64Encoded: preKey.publicKey) ?? Data())
+                return try PreKeyBundle(
+                    registrationId: registrationId,
+                    deviceId: deviceId,
+                    prekeyId: preKey.keyId,
+                    prekey: preKeyPub,
+                    signedPrekeyId: signedPreKey.keyId,
+                    signedPrekey: signedPub,
+                    signedPrekeySignature: signedSig,
+                    identity: identity,
+                    kyberPrekeyId: pq.keyId,
+                    kyberPrekey: kyberPub,
+                    kyberPrekeySignature: kyberSig)
+            } else {
+                return try PreKeyBundle(
+                    registrationId: registrationId,
+                    deviceId: deviceId,
+                    signedPrekeyId: signedPreKey.keyId,
+                    signedPrekey: signedPub,
+                    signedPrekeySignature: signedSig,
+                    identity: identity,
+                    kyberPrekeyId: pq.keyId,
+                    kyberPrekey: kyberPub,
+                    kyberPrekeySignature: kyberSig)
+            }
         }
     }
 }

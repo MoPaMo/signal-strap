@@ -22,7 +22,6 @@ struct ImageViewerView: View {
                     .scaledToFit()
                     .scaleEffect(zoom)
                     .offset(offset)
-                    .gesture(magnification)
                     .gesture(drag)
                     .focusable()
                     .digitalCrownRotation($crownZoom, from: 1, through: 4, by: 0.1,
@@ -47,12 +46,8 @@ struct ImageViewerView: View {
         .onTapGesture(count: 2) { resetZoom() }
     }
 
-    private var magnification: some Gesture {
-        MagnificationGesture()
-            .onChanged { value in zoom = max(1, min(value * crownZoom, 5)) }
-            .onEnded { _ in crownZoom = Double(zoom) }
-    }
-
+    // watchOS has no MagnificationGesture; zoom is driven by the Digital Crown
+    // (above) and reset with a double-tap. Drag pans the zoomed image.
     private var drag: some Gesture {
         DragGesture()
             .onChanged { value in

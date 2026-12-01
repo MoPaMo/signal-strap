@@ -8,7 +8,7 @@ options:
 packages:
   LibSignalClient:
     url: https://github.com/signalapp/libsignal
-    from: "0.60.0"
+    exactVersion: "0.108.7"
   QRCodeGenerator:
     url: https://github.com/fwcd/swift-qrcode-generator
     from: "2.0.2"

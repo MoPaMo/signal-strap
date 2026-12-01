@@ -181,15 +181,16 @@ actor MessageReceiver {
     /// decrypted `Content` bytes + sender, or nil for message types we don't surface.
     private func decrypt(_ envelope: SignalEnvelope) throws -> Decrypted? {
         let context = NullContext()
+        let localAddress = try self.localAddress()
         switch envelope.type {
         case .ciphertext:
             let address = try ProtocolAddress(name: envelope.sourceServiceId,
                                               deviceId: envelope.sourceDevice)
             let message = try SignalMessage(bytes: envelope.content)
             let plaintext = try signalDecrypt(
-                message: message, from: address,
+                message: message, from: address, to: localAddress,
                 sessionStore: store, identityStore: store, context: context)
-            return Decrypted(plaintext: Data(plaintext),
+            return Decrypted(plaintext: plaintext,
                              senderServiceId: envelope.sourceServiceId,
                              senderDevice: envelope.sourceDevice)
         case .prekeyBundle:
@@ -197,11 +198,11 @@ actor MessageReceiver {
                                               deviceId: envelope.sourceDevice)
             let message = try PreKeySignalMessage(bytes: envelope.content)
             let plaintext = try signalDecryptPreKey(
-                message: message, from: address,
+                message: message, from: address, localAddress: localAddress,
                 sessionStore: store, identityStore: store,
                 preKeyStore: store, signedPreKeyStore: store,
                 kyberPreKeyStore: store, context: context)
-            return Decrypted(plaintext: Data(plaintext),
+            return Decrypted(plaintext: plaintext,
                              senderServiceId: envelope.sourceServiceId,
                              senderDevice: envelope.sourceDevice)
         case .unidentifiedSender:
@@ -209,6 +210,11 @@ actor MessageReceiver {
         case .receipt, .unknown:
             return nil
         }
+    }
+
+    /// This device's own address — required by the 0.108.x decrypt/encrypt APIs.
+    private func localAddress() throws -> ProtocolAddress {
+        try ProtocolAddress(name: account.aci, deviceId: account.deviceId)
     }
 
     /// Sealed sender: decrypt the outer layer to a `UnidentifiedSenderMessageContent`,
@@ -232,18 +238,19 @@ actor MessageReceiver {
         let senderServiceId = certificate.senderUuid
         let senderDevice = certificate.deviceId
         let sender = try ProtocolAddress(name: senderServiceId, deviceId: senderDevice)
+        let localAddress = try self.localAddress()
 
-        let plaintext: [UInt8]
+        let plaintext: Data
         switch usmc.messageType {
         case .whisper:
             let message = try SignalMessage(bytes: usmc.contents)
             plaintext = try signalDecrypt(
-                message: message, from: sender,
+                message: message, from: sender, to: localAddress,
                 sessionStore: store, identityStore: store, context: context)
         case .preKey:
             let message = try PreKeySignalMessage(bytes: usmc.contents)
             plaintext = try signalDecryptPreKey(
-                message: message, from: sender,
+                message: message, from: sender, localAddress: localAddress,
                 sessionStore: store, identityStore: store,
                 preKeyStore: store, signedPreKeyStore: store,
                 kyberPreKeyStore: store, context: context)
@@ -254,7 +261,7 @@ actor MessageReceiver {
             // Plaintext content (e.g. decryption-error receipts) — nothing to show.
             return nil
         }
-        return Decrypted(plaintext: Data(plaintext),
+        return Decrypted(plaintext: plaintext,
                          senderServiceId: senderServiceId, senderDevice: senderDevice)
     }
 

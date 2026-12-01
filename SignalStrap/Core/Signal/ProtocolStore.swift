@@ -179,8 +179,11 @@ final class SignalProtocolStore: IdentityKeyStore, PreKeyStore, SignedPreKeyStor
         Self.persistUIntMap(kyberPreKeys, Key.kyberPreKeys)
     }
 
-    func markKyberPreKeyUsed(id: UInt32, context: StoreContext) throws {
+    func markKyberPreKeyUsed(id: UInt32, signedPreKeyId: UInt32, baseKey: PublicKey,
+                             context: StoreContext) throws {
         lock.lock(); defer { lock.unlock() }
+        // One-time Kyber prekeys are single-use; a last-resort key is reused. We
+        // record the id as consumed (last-resort reuse is handled server-side).
         kyberPreKeysUsed.insert(id)
         Keychain.setCodable(Array(kyberPreKeysUsed), for: Key.kyberUsed)
     }
