@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Renders one message as a chat bubble, dispatching on message kind. Outgoing
 /// messages align trailing/blue, incoming lead/gray — the familiar Signal look,

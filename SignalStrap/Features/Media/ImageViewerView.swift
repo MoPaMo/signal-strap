@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Full-screen image viewer with pinch-to-zoom and pan, plus Digital Crown zoom —
 /// the natural way to inspect a received photo on the watch.

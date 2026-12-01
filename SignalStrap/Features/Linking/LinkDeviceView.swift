@@ -46,9 +46,7 @@ struct LinkDeviceView: View {
         ScrollView {
             VStack(spacing: 10) {
                 if let qrURL {
-                    QRCodeGenerator.image(from: qrURL)
-                        .resizable()
-                        .scaledToFit()
+                    QRCodeView(string: qrURL)
                         .frame(width: 130, height: 130)
                         .background(Color.white)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
